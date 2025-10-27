@@ -1,0 +1,107 @@
+---
+# file: 04-ansible-deploy-ingress.yml
+
+- hosts: master
+  become: yes
+  tasks:
+    - name: Deploy ingress-nginx (bare-metal)
+      shell: >
+        kubectl apply -f
+        https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.9.4/deploy/static/provider/baremetal/deploy.yaml
+
+    - name: Wait for controller pods to be Ready
+      shell: >
+        kubectl -n ingress-nginx wait --for=condition=Ready pod
+        -l app.kubernetes.io/component=controller --timeout=300s
+
+    - name: Show ingress pods
+      shell: kubectl -n ingress-nginx get pods -o wide
+      register: ingress_pods
+
+    - debug:
+        msg: "{{ ingress_pods.stdout_lines }}"
+
+    - name: Get NodePorts for access (HTTP and HTTPS)
+      shell: >
+        kubectl -n ingress-nginx get svc ingress-nginx-controller
+        -o jsonpath='HTTP={.spec.ports[?(@.name=="http")].nodePort}, HTTPS={.spec.ports[?(@.name=="https")].nodePort}'
+      register: nodeports
+
+    - name: Get node IPs
+      shell: kubectl get nodes -o jsonpath='{.items[*].status.addresses[?(@.type=="ExternalIP")].address}'
+      register: node_ips
+    
+    - name: Setup kubectl config for ubuntu user
+      shell: |
+        mkdir -p /home/ubuntu/.kube
+        cp /etc/kubernetes/admin.conf /home/ubuntu/.kube/config
+        chown ubuntu:ubuntu /home/ubuntu/.kube/config
+        chmod 600 /home/ubuntu/.kube/config
+    
+    - name: Create agisit namespace
+      shell: kubectl create namespace agisit --dry-run=client -o yaml | kubectl apply -f -
+      become_user: ubuntu
+
+    - name: Ensure certificates directory exists on master
+      file:
+        path: /home/ubuntu/certs
+        state: directory
+        mode: '0755'
+      become_user: ubuntu
+
+    - name: Get master external IP
+      shell: curl -s ifconfig.me
+      register: master_external_ip
+      changed_when: false
+
+    - name: Display detected master IP
+      debug:
+        msg: "Master external IP detected: {{ master_external_ip.stdout }}"
+
+    - name: Generate self-signed certificate and key for TLS
+      shell: |
+        openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+          -keyout /home/ubuntu/certs/tls.key \
+          -out /home/ubuntu/certs/tls.crt \
+          -subj "/CN={{ master_external_ip.stdout }}/O=agisit" \
+          -addext "subjectAltName=IP:{{ master_external_ip.stdout }},DNS:agisit.local"
+      args:
+        creates: /home/ubuntu/certs/tls.crt
+      become_user: ubuntu
+
+    - name: Delete old TLS secret if it exists to ensure freshness
+      shell: kubectl delete secret agisit-tls -n agisit --ignore-not-found=true
+      become_user: ubuntu
+
+    - name: Create TLS Secret from generated certificate and key
+      shell: >
+        kubectl create secret tls agisit-tls -n agisit
+        --cert=/home/ubuntu/certs/tls.crt
+        --key=/home/ubuntu/certs/tls.key
+      become_user: ubuntu
+    
+    - name: Copy ingress file to master
+      copy:
+        src: agisit-ingress.yaml
+        dest: /home/ubuntu/agisit-ingress.yaml
+      become_user: ubuntu
+
+    - name: Copy API ingress file to master
+      copy:
+        src: agisit-ingress-api.yaml
+        dest: /home/ubuntu/agisit-ingress-api.yaml
+      become_user: ubuntu
+
+    - name: Deploy agisit ingress (Keycloak + Frontend)
+      shell: kubectl apply -f /home/ubuntu/agisit-ingress.yaml
+
+    - name: Deploy agisit API ingress (Backend APIs with rewrite)
+      shell: kubectl apply -f /home/ubuntu/agisit-ingress-api.yaml
+
+    - name: Show ingress access info
+      debug:
+        msg:
+          - "=== NGINX INGRESS DEPLOYED ==="
+          - "Node IPs: {{ node_ips.stdout }}"
+          - "Port mappings: {{ nodeports.stdout }}"
+          - "Access example: https://{{ hostvars['master']['ansible_host'] }}:<INGRESS-HTTPS-PORT>"

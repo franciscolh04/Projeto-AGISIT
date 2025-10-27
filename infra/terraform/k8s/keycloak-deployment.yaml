@@ -1,0 +1,152 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: agisit
+  labels:
+    app: keycloak
+    tier: auth
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: keycloak
+  template:
+    metadata:
+      labels:
+        app: keycloak
+        tier: auth
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: worker1
+      containers:
+      - name: keycloak
+        image: quay.io/keycloak/keycloak:24.0.1
+        ports:
+        - containerPort: 8080
+          name: http
+        env:
+        - name: KEYCLOAK_ADMIN
+          value: "admin"
+        - name: KEYCLOAK_ADMIN_PASSWORD
+          value: "admin"
+        - name: KC_HOSTNAME_STRICT
+          value: "false"
+        - name: KC_HOSTNAME_STRICT_HTTPS
+          value: "false"
+        - name: KC_HTTP_ENABLED
+          value: "true"
+        - name: KC_HTTP_RELATIVE_PATH
+          value: "/auth"
+        - name: KC_PROXY
+          value: "edge"
+        - name: KC_HOSTNAME_PORT
+          value: "31340"
+        - name: KC_PROXY_HEADERS
+          value: "xforwarded"
+        - name: KC_HOSTNAME_SCHEME
+          value: "https"
+        - name: KEYCLOAK_IMPORT
+          value: "/opt/keycloak/data/import/agisit-realm.json"
+        volumeMounts:
+        - name: realm-config
+          mountPath: /opt/keycloak/data/import
+          readOnly: true
+        command:
+        - "/opt/keycloak/bin/kc.sh"
+        - "start-dev"
+        - "--http-port=8080"
+        - "--hostname-strict=false"
+        - "--hostname-strict-https=false"
+        - "--import-realm"
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        livenessProbe:
+          tcpSocket:
+            port: 8080
+          initialDelaySeconds: 45
+          timeoutSeconds: 5
+          periodSeconds: 30
+          failureThreshold: 3
+        readinessProbe:
+          tcpSocket:
+            port: 8080
+          initialDelaySeconds: 40
+          timeoutSeconds: 5
+          periodSeconds: 10
+          failureThreshold: 3
+      volumes:
+      - name: realm-config
+        configMap:
+          name: keycloak-realm-config
+          defaultMode: 0644
+      tolerations:
+      - key: "node-role.kubernetes.io/worker"
+        operator: "Equal"
+        value: "worker2"
+        effect: "NoSchedule"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keycloak
+  namespace: agisit
+  labels:
+    app: keycloak
+    tier: auth
+spec:
+  selector:
+    app: keycloak
+  ports:
+  - port: 8080
+    targetPort: 8080
+    name: http
+  type: NodePort
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-realm-config
+  namespace: agisit
+data:
+  agisit-realm.json: |
+    {
+      "realm": "agisit",
+      "enabled": true,
+      "registrationAllowed": true,
+      "registrationEmailAsUsername": false,
+      "rememberMe": false,
+      "verifyEmail": false,
+      "loginWithEmailAllowed": true,
+      "duplicateEmailsAllowed": false,
+      "resetPasswordAllowed": true,
+      "sslRequired": "none",
+      "clients": [
+        {
+          "clientId": "frontend",
+          "name": "Frontend Application",
+          "enabled": true,
+          "publicClient": true,
+          "standardFlowEnabled": true,
+          "directAccessGrantsEnabled": false,
+          "redirectUris": [
+            "http://*/",
+            "http://*:30080/*",
+            "http://35.241.187.149:31340/*",
+            "https://*:31340/*",
+            "https://35.241.187.149:31340/*",
+            "http://frontend:5173/*"
+          ],
+          "webOrigins": [
+            "*"
+          ],
+          "baseUrl": "/"
+        }
+      ]
+    }

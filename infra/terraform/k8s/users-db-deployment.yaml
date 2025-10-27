@@ -1,0 +1,135 @@
+---
+# PostgreSQL for User Sync Service
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: users-postgres
+  namespace: agisit
+  labels:
+    app: users-postgres
+    tier: database
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: users-postgres
+  template:
+    metadata:
+      labels:
+        app: users-postgres
+        tier: database
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: worker4
+      containers:
+      - name: postgres
+        image: postgres:15-alpine
+        ports:
+        - containerPort: 5432
+          name: postgres
+        env:
+        - name: POSTGRES_USER
+          value: "postgres"
+        - name: POSTGRES_PASSWORD
+          value: "postgres"
+        - name: POSTGRES_DB
+          value: "users_db"
+        volumeMounts:
+        - name: users-postgres-storage
+          mountPath: /var/lib/postgresql/data
+          subPath: postgres
+        - name: users-init-scripts
+          mountPath: /docker-entrypoint-initdb.d
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        livenessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - postgres
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          exec:
+            command:
+            - pg_isready
+            - -U
+            - postgres
+          initialDelaySeconds: 5
+          periodSeconds: 5
+      volumes:
+      - name: users-postgres-storage
+        emptyDir: {}
+      - name: users-init-scripts
+        configMap:
+          name: users-db-init
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: users-postgres
+  namespace: agisit
+  labels:
+    app: users-postgres
+    tier: database
+spec:
+  selector:
+    app: users-postgres
+  ports:
+  - port: 5432
+    targetPort: 5432
+    name: postgres
+  type: ClusterIP
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: users-db-init
+  namespace: agisit
+data:
+  01_create_user_table.sql: |
+    BEGIN;
+
+    CREATE EXTENSION IF NOT EXISTS pgcrypto; -- gen_random_uuid()
+
+    -- =========================
+    -- Trigger for updated_at
+    -- =========================
+    CREATE OR REPLACE FUNCTION trg_set_updated_at() RETURNS TRIGGER AS $$
+    BEGIN
+      NEW.updated_at := now();
+      RETURN NEW;
+    END $$ LANGUAGE plpgsql;
+
+    -- =========================
+    -- USERS
+    -- =========================
+    CREATE TABLE IF NOT EXISTS "user" (
+      id               UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      keycloak_user_id UUID UNIQUE NOT NULL,
+
+      username   TEXT UNIQUE NOT NULL,
+      display_name TEXT NOT NULL,
+      email      TEXT,
+      avatar_url TEXT,
+      about      TEXT,
+
+      last_seen  TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
+    DROP TRIGGER IF EXISTS users_set_updated_at ON "user";
+    CREATE TRIGGER users_set_updated_at
+      BEFORE UPDATE ON "user"
+      FOR EACH ROW EXECUTE FUNCTION trg_set_updated_at();
+
+    COMMIT;

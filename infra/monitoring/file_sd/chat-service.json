@@ -1,0 +1,9 @@
+[
+  {
+    "targets": ["chat-service:8001"],
+    "labels": {
+      "job": "chat-service",
+      "env": "dev"
+    }
+  }
+]

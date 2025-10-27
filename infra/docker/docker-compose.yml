@@ -1,0 +1,172 @@
+name: agisit-dev
+
+networks:
+  appnet:
+    driver: bridge
+
+volumes:
+  pg_data_1: # Volume for the Users Database
+  pg_data_2: # Volume for the Chat Database
+  keycloak_data:
+
+services:
+  # Users Database
+  db-1:
+    image: postgres:16
+    container_name: agisit-users-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: db_users
+    ports:
+      - "5431:5432"
+    volumes:
+      - pg_data_1:/var/lib/postgresql/data
+      - ../../backend/db/migrations_users:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d db_users"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [appnet]
+
+  # Chat Database
+  db-2:
+    image: postgres:16
+    container_name: agisit-chat-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: db_chat
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data_2:/var/lib/postgresql/data
+      - ../../backend/db/migrations_chat:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d db_chat"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [appnet]
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0.5
+    container_name: agisit-keycloak
+    command: 
+      - start-dev
+      - --import-realm
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+    ports:
+      - "8083:8080"
+    networks: [appnet]
+    volumes:
+      - keycloak_data:/opt/keycloak/data
+      - ../keycloak/agisit-realm.json:/opt/keycloak/data/import/agisit-realm.json:ro
+  
+  # User Sync Microservice
+  user-sync:
+    build:
+      context: ../../backend/user_sync
+      dockerfile: Dockerfile
+    container_name: agisit-user-sync
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db-1:5432/db_users
+      SERVICE_PORT: 8000
+      SERVICE_NAME: user-sync
+    ports:
+      - "8000:8000"
+    networks: [appnet]
+    depends_on:
+      db-1:
+        condition: service_healthy
+    volumes:
+      - ../../backend/user_sync:/app
+    restart: unless-stopped
+
+  # Chat Microservice
+  chat-service:
+    build:
+      context: ../../backend/chat_service
+      dockerfile: Dockerfile
+    container_name: agisit-chat-service
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db-2:5432/db_chat
+      NOTIFICATION_SERVICE_URL: http://notification-service:8002
+      USER_SERVICE_URL: http://user-sync:8000
+      SERVICE_PORT: 8001
+      SERVICE_NAME: chat-service
+    ports:
+      - "8001:8001"
+    networks: [appnet]
+    depends_on:
+      db-2:
+        condition: service_healthy
+    volumes:
+      - ../../backend/chat_service:/app
+    restart: unless-stopped
+
+  # Notification Microservice (WebSocket)
+  notification-service:
+    build:
+      context: ../../backend/notification_service
+      dockerfile: Dockerfile
+    container_name: agisit-notification-service
+    environment:
+      SERVICE_PORT: 8002
+      SERVICE_NAME: notification-service
+    ports:
+      - "8002:8002"
+    networks: [appnet]
+    volumes:
+      - ../../backend/notification_service:/app
+    restart: unless-stopped
+
+  frontend:
+    image: node:20
+    container_name: agisit-frontend
+    working_dir: /app
+    volumes:
+      - ../../frontend:/app
+    command: sh -c "npm install && npm run dev -- --host"
+    ports:
+      - "5173:5173"
+    networks: [appnet]
+    depends_on:
+      - keycloak
+      - user-sync
+      - chat-service
+      - notification-service
+
+  # Monitoring: Prometheus + Grafana
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: agisit-prometheus
+    volumes:
+      - ../monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../monitoring/file_sd:/etc/prometheus/file_sd:rw
+    ports:
+      - "9090:9090"
+    networks: [appnet]
+    depends_on:
+      - user-sync
+      - chat-service
+      - notification-service
+
+  grafana:
+    image: grafana/grafana:9.5.0
+    container_name: agisit-grafana
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_PATHS_PROVISIONING=/etc/grafana/provisioning
+    volumes:
+      - ../monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    networks: [appnet]
+    depends_on:
+      - prometheus

@@ -1,0 +1,23 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: 'agisit-services'
+    metrics_path: /metrics
+    file_sd_configs:
+      - files: ['/etc/prometheus/file_sd/*.json']
+    relabel_configs:
+      # Set job and instance labels from the address (service:port -> instance, port)
+      - source_labels: ['__address__']
+        regex: '([^:]+):([0-9]+)'
+        target_label: instance
+        replacement: '$1'
+      - source_labels: ['__address__']
+        regex: '([^:]+):([0-9]+)'
+        target_label: port
+        replacement: '$2'
+
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']

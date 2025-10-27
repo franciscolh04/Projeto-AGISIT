@@ -1,0 +1,220 @@
+---
+# file: 05-ansible-cloud-build-deployment.yml
+
+# Build and push images locally first
+- hosts: localhost
+  become: no
+  gather_facts: yes
+  vars:
+    project_id: "agisit-project-g06-2025"
+    registry_host: "europe-west1-docker.pkg.dev"
+    repository: "agisit-repo"
+    services:
+      - name: "frontend"
+        path: "../../frontend"
+      - name: "chat-service"
+        path: "../../backend/chat_service"
+      - name: "notification-service" 
+        path: "../../backend/notification_service"
+      - name: "user-sync-service"
+        path: "../../backend/user_sync"
+
+  tasks:
+    - name: Check if gcloud is authenticated
+      shell: gcloud auth list --filter=status:ACTIVE --format="value(account)" | head -1
+      register: gcloud_account
+      failed_when: gcloud_account.stdout == ""
+
+    - name: Check if Artifact Registry repository exists
+      shell: gcloud artifacts repositories describe {{ repository }} --location=europe-west1 --project={{ project_id }}
+      register: repo_check
+      failed_when: false
+      changed_when: false
+
+    - name: Create Artifact Registry repository if it doesn't exist
+      shell: |
+        gcloud artifacts repositories create {{ repository }} \
+          --repository-format=docker \
+          --location=europe-west1 \
+          --project={{ project_id }} \
+          --description="Repository for AGISIT project container images"
+      when: repo_check.rc != 0
+
+    - name: Configure Docker for Artifact Registry
+      shell: gcloud auth configure-docker {{ registry_host }} --quiet
+
+    - name: Get master external IP dynamically
+      shell: ssh -o StrictHostKeyChecking=no -i ssh-keys/agisit-key ubuntu@{{ hostvars['master']['ansible_host'] }} "curl -s ifconfig.me"
+      register: master_ip
+      changed_when: false
+
+    - name: Display detected master IP
+      debug:
+        msg: "Master IP for frontend URLs: {{ master_ip.stdout }}"
+
+    - name: Get Ingress HTTPS NodePort for frontend environment variables
+      shell: ssh -o StrictHostKeyChecking=no -i ssh-keys/agisit-key ubuntu@{{ hostvars['master']['ansible_host'] }} "kubectl -n ingress-nginx get svc ingress-nginx-controller -o jsonpath='{.spec.ports[?(@.port==443)].nodePort}'"
+      register: ingress_nodeport
+      ignore_errors: yes
+
+    - name: Create .env file for frontend with correct Ingress URLs (always external IP with HTTPS)
+      copy:
+        dest: "../../frontend/.env"
+        content: |
+          VITE_KEYCLOAK_URL=https://{{ master_ip.stdout }}:{{ ingress_nodeport.stdout }}/auth
+          VITE_KEYCLOAK_REALM=agisit
+          VITE_KEYCLOAK_CLIENT_ID=frontend
+          VITE_API_URL=https://{{ master_ip.stdout }}:{{ ingress_nodeport.stdout }}/api/user
+          VITE_CHAT_API_URL=https://{{ master_ip.stdout }}:{{ ingress_nodeport.stdout }}/api/chat
+          VITE_NOTIFICATION_API_URL=https://{{ master_ip.stdout }}:{{ ingress_nodeport.stdout }}/api/notification
+      when: ingress_nodeport.rc == 0
+
+    - name: Build and push images with timestamp tag
+      shell: |
+        cd {{ item.path }}
+        TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+        echo "Building {{ item.name }} with tag: v$TIMESTAMP"
+        
+        # Build image
+        docker build --platform linux/amd64 -t {{ item.name }}:v$TIMESTAMP .
+        
+        # Tag for registry
+        docker tag {{ item.name }}:v$TIMESTAMP {{ registry_host }}/{{ project_id }}/{{ repository }}/{{ item.name }}:v$TIMESTAMP
+        docker tag {{ item.name }}:v$TIMESTAMP {{ registry_host }}/{{ project_id }}/{{ repository }}/{{ item.name }}:latest
+        
+        # Push both tags
+        docker push {{ registry_host }}/{{ project_id }}/{{ repository }}/{{ item.name }}:v$TIMESTAMP
+        docker push {{ registry_host }}/{{ project_id }}/{{ repository }}/{{ item.name }}:latest
+        
+        echo "Successfully pushed {{ item.name }}:v$TIMESTAMP and {{ item.name }}:latest"
+      loop: "{{ services }}"
+      register: build_results
+
+    - name: Display build results
+      debug:
+        msg: "{{ item.stdout_lines[-5:] }}"
+      loop: "{{ build_results.results }}"
+
+# Deploy to Kubernetes
+- hosts: master
+  become: yes
+  become_user: root
+  become_method: sudo
+  tasks:
+    - name: Create deployment directory on master
+      file:
+        path: /home/ubuntu/k8s-deployments
+        state: directory
+        mode: '0755'
+        owner: ubuntu
+        group: ubuntu
+
+    - name: Copy all deployment files to master
+      copy:
+        src: k8s/
+        dest: /home/ubuntu/k8s-deployments/
+        mode: '0644'
+        owner: ubuntu
+        group: ubuntu
+
+    - name: Delete any existing docker registry secret
+      shell: kubectl delete secret gcr-json-key -n agisit --ignore-not-found=true
+      become_user: ubuntu
+    
+    - name: Ensure /home/ubuntu/ssh-keys directory exists
+      file:
+        path: /home/ubuntu/ssh-keys
+        state: directory
+        mode: '0700'
+        owner: ubuntu
+        group: ubuntu
+      become_user: ubuntu
+
+    - name: Copy service account JSON key to master
+      copy:
+        src: ssh-keys/agisit-project-g06-2025.json
+        dest: /home/ubuntu/ssh-keys/agisit-project-g06-2025.json
+        mode: '0600'
+        owner: ubuntu
+        group: ubuntu
+
+    - name: Create docker registry secret with service account JSON key
+      shell: |
+        kubectl create secret docker-registry gcr-json-key \
+          --docker-server=europe-west1-docker.pkg.dev \
+          --docker-username=_json_key \
+          --docker-password="$(cat /home/ubuntu/ssh-keys/agisit-project-g06-2025.json)" \
+          --docker-email=agisit-pull@agisit-project-g06-2025.iam.gserviceaccount.com \
+          --namespace=agisit
+      become_user: ubuntu
+
+    - name: Apply users database deployment
+      shell: kubectl apply -f /home/ubuntu/k8s-deployments/users-db-deployment.yaml
+      become_user: ubuntu
+
+    - name: Apply chat database deployment
+      shell: kubectl apply -f /home/ubuntu/k8s-deployments/chat-db-deployment.yaml
+      become_user: ubuntu
+
+    - name: Wait for users database to be ready
+      shell: kubectl wait --for=condition=available --timeout=300s deployment/users-postgres -n agisit
+      become_user: ubuntu
+      ignore_errors: yes
+
+    - name: Wait for chat database to be ready
+      shell: kubectl wait --for=condition=available --timeout=300s deployment/chat-postgres -n agisit
+      become_user: ubuntu
+      ignore_errors: yes
+
+    - name: Apply Keycloak deployment
+      shell: kubectl apply -f /home/ubuntu/k8s-deployments/keycloak-deployment.yaml  
+      become_user: ubuntu
+
+    - name: Wait for Keycloak to be ready
+      shell: kubectl wait --for=condition=available --timeout=300s deployment/keycloak -n agisit
+      become_user: ubuntu
+      ignore_errors: yes
+
+    - name: Apply backend services deployment
+      shell: kubectl apply -f /home/ubuntu/k8s-deployments/backend-deployment.yaml
+      become_user: ubuntu
+
+    - name: Apply frontend deployment
+      shell: kubectl apply -f /home/ubuntu/k8s-deployments/frontend-deployment.yaml
+      become_user: ubuntu
+
+    - name: Apply Prometheus deployment
+      shell: kubectl apply -f /home/ubuntu/k8s-deployments/prometheus-deployment.yaml
+      become_user: ubuntu
+
+    - name: Apply Grafana deployment
+      shell: kubectl apply -f /home/ubuntu/k8s-deployments/grafana-deployment.yaml
+      become_user: ubuntu
+
+    - name: Wait for all deployments to be ready
+      shell: kubectl wait --for=condition=available --timeout=600s deployment --all -n agisit
+      become_user: ubuntu
+      ignore_errors: yes
+
+    - name: Show final deployment status
+      shell: |
+        echo "=== PODS STATUS ==="
+        kubectl get pods -n agisit -o wide
+        echo ""
+        echo "=== SERVICES ==="
+        kubectl get services -n agisit
+        echo ""
+        echo "=== INGRESS ==="
+        kubectl get ingress -n agisit -o wide
+        echo ""
+        echo "=== RECENT EVENTS ==="
+        kubectl get events -n agisit --sort-by='.lastTimestamp' | tail -10
+      register: final_status
+      become_user: ubuntu
+
+    - name: Display final deployment status
+      debug:
+        msg: "{{ final_status.stdout_lines }}"
+
+  vars:
+    project_id: "agisit-project-g06-2025"

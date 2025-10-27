@@ -1,0 +1,116 @@
+---
+# file: 06-ansible-scaling.yml
+
+- name: Configure Autoscaling for AGISIT Microservices
+  hosts: master
+  become: yes
+  vars:
+    namespace: agisit
+    
+  tasks:
+    - name: Remove old Metrics Server YAML if present
+      file:
+        path: /tmp/metrics-server.yaml
+        state: absent
+    - name: Download YAML from Metrics Server
+      get_url:
+        url: https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+        dest: /tmp/metrics-server.yaml
+
+    - name: Install Metrics Server in cluster
+      shell: sudo kubectl apply -f /tmp/metrics-server.yaml
+    - name: Install pip3 on master
+      apt:
+        name: python3-pip
+        state: present
+        update_cache: yes
+    - name: Install Python kubernetes library
+      pip:
+        name: kubernetes
+        executable: pip3
+        state: present
+    - name: Create Horizontal Pod Autoscalers for all services
+      kubernetes.core.k8s:
+        state: present
+        definition:
+          apiVersion: autoscaling/v2
+          kind: HorizontalPodAutoscaler
+          metadata:
+            name: "{{ item.name }}-hpa"
+            namespace: "{{ namespace }}"
+            labels:
+              app: "{{ item.name }}"
+              component: autoscaler
+          spec:
+            scaleTargetRef:
+              apiVersion: apps/v1
+              kind: Deployment
+              name: "{{ item.name }}"
+            minReplicas: "{{ item.min_replicas }}"
+            maxReplicas: "{{ item.max_replicas }}"
+            behavior:
+              scaleDown:
+                stabilizationWindowSeconds: 60
+                policies:
+                - type: Percent
+                  value: 50
+                  periodSeconds: 15
+                - type: Pods
+                  value: 2
+                  periodSeconds: 60
+                selectPolicy: Min
+              scaleUp:
+                stabilizationWindowSeconds: 10
+                policies:
+                - type: Percent
+                  value: 100
+                  periodSeconds: 15
+                - type: Pods
+                  value: 3
+                  periodSeconds: 15
+                selectPolicy: Max
+            metrics:
+            - type: Resource
+              resource:
+                name: cpu
+                target:
+                  type: Utilization
+                  averageUtilization: "{{ item.cpu_target }}"
+      loop: "{{ services }}"
+      vars:
+        services:
+          - name: frontend
+            min_replicas: 1
+            max_replicas: 5
+            cpu_target: 60
+          - name: user-sync-service
+            min_replicas: 1
+            max_replicas: 3
+            cpu_target: 60
+          - name: chat-service
+            min_replicas: 1
+            max_replicas: 5
+            cpu_target: 60
+          - name: notification-service
+            min_replicas: 1
+            max_replicas: 3
+            cpu_target: 60
+          - name: keycloak
+            min_replicas: 1
+            max_replicas: 2
+            cpu_target: 75
+
+    - name: Patch Metrics Server deployment to add --kubelet-insecure-tls
+      shell: |
+        sudo kubectl -n kube-system patch deployment metrics-server \
+          --type='json' \
+          -p='[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--kubelet-insecure-tls"}]'
+
+    - name: Verify HPAs are created
+      command: kubectl get hpa -n {{ namespace }}
+      register: hpa_result
+      changed_when: false
+
+    - name: Display HPA status
+      debug:
+        msg: "{{ hpa_result.stdout_lines }}"

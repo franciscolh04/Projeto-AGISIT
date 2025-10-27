@@ -1,0 +1,9 @@
+[
+  {
+    "targets": ["notification-service:8002"],
+    "labels": {
+      "job": "notification-service",
+      "env": "dev"
+    }
+  }
+]

@@ -1,0 +1,108 @@
+/* Clean old Vite/React template styles */
+#root {
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  padding: 0;
+  text-align: initial;
+  box-sizing: border-box;
+  background: none;
+}
+.card, .logo, .read-the-docs {
+  display: none !important;
+}
+
+.app-container {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-main {
+  flex: 1;
+  overflow: hidden;
+}
+
+/* Soft gradient background */
+.login-screen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  width: 100vw;
+  background: linear-gradient(120deg, #e0eafc 0%, #cfdef3 100%);
+}
+
+/* Central box with shadow and rounded corners */
+.login-box {
+  background: #fff;
+  padding: 2.5rem 3rem;
+  border-radius: 16px;
+  box-shadow: 0 4px 32px rgba(60, 100, 180, 0.10);
+  text-align: center;
+  width: 100%;
+  max-width: 400px;
+  transition: box-shadow 0.2s;
+}
+.login-box:hover {
+  box-shadow: 0 8px 40px rgba(60, 100, 180, 0.18);
+}
+
+.login-box h1 {
+  color: #1976d2;
+  margin-bottom: 1rem;
+  font-size: 2.2rem;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+.login-box p {
+  color: #4a4a4a;
+  margin-bottom: 2rem;
+  font-size: 1.1rem;
+}
+
+.login-actions {
+  display: flex;
+  gap: 1.2rem;
+  justify-content: center;
+  margin-top: 1.5rem;
+}
+
+.login-btn, .register-btn {
+  padding: 0.8rem 2rem;
+  font-size: 1.08rem;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 600;
+  min-width: 120px;
+  box-shadow: 0 1px 6px rgba(60, 100, 180, 0.08);
+  transition: background 0.2s, transform 0.1s;
+}
+.login-btn {
+  background: #1976d2;
+  color: #fff;
+}
+.login-btn:hover {
+  background: #1565c0;
+  transform: translateY(-2px);
+}
+.register-btn {
+  background: #e3eafc;
+  color: #1976d2;
+}
+.register-btn:hover {
+  background: #cfdef3;
+  transform: translateY(-2px);
+}
+
+/* Error message */
+.login-box div[style*="color: red"] {
+  background: #ffeaea;
+  border-radius: 6px;
+  padding: 0.5rem 1rem;
+  margin-bottom: 1rem;
+  color: #d32f2f !important;
+  font-weight: 500;
+  font-size: 1rem;
+}

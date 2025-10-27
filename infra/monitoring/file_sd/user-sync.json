@@ -1,0 +1,9 @@
+[
+  {
+    "targets": ["user-sync:8000"],
+    "labels": {
+      "job": "user-sync",
+      "env": "dev"
+    }
+  }
+]
